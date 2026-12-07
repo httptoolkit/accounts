@@ -269,14 +269,14 @@ export function validatePayProWebhook(data: PayProWebhookData) {
 
     const expectedSignature = crypto.createHash('sha256')
         .update(key)
-        .digest('hex');
+        .digest();
 
-    if (data.SIGNATURE !== expectedSignature) {
-        throw new StatusError(403, `PayPro IPN signature did not match - expected ${
-            expectedSignature
-        } but received ${
-            data.SIGNATURE
-        }`);
+    const receivedSignature = typeof data.SIGNATURE === 'string' && /^[0-9a-f]{64}$/i.test(data.SIGNATURE)
+        ? Buffer.from(data.SIGNATURE, 'hex')
+        : undefined;
+
+    if (!receivedSignature || !crypto.timingSafeEqual(receivedSignature, expectedSignature)) {
+        throw new StatusError(403, 'PayPro IPN signature did not match');
     }
 }
 
