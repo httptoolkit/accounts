@@ -20,6 +20,7 @@ import {
 import { getAllPrices } from '../pricing.ts';
 import { getIpData } from '../ip-geolocate.ts';
 import { flushMetrics, generateSessionId, trackEvent } from '../metrics.ts';
+import { getSafeReturnUrl } from '../return-url.ts';
 
 const DEFAULT_PRO_THANK_YOU_URL = 'https://httptoolkit.com/web-purchase-thank-you/';
 
@@ -96,6 +97,10 @@ export const handler = catchErrors(async (event) => {
                 : 'a valid subscription plan SKU'
         }`
     );
+
+    const safeReturnUrl = returnUrl
+        ? getSafeReturnUrl(returnUrl, 'checkout request', { source })
+        : undefined;
 
     let quantity: number | undefined;
     if (isTeamSubscription(sku)) {
@@ -202,7 +207,7 @@ export const handler = catchErrors(async (event) => {
             ? productPrices['pro-annual'] * BLACK_FRIDAY_DEAL_PRICE_IN_YEARS
             : productPrices[sku],
         source: source || 'unknown',
-        returnUrl: returnUrl || (isProSubscription(sku) ? DEFAULT_PRO_THANK_YOU_URL : undefined),
+        returnUrl: safeReturnUrl || (isProSubscription(sku) ? DEFAULT_PRO_THANK_YOU_URL : undefined),
         passthrough
     });
 

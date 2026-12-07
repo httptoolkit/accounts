@@ -197,6 +197,33 @@ describe('/redirect-to-checkout', () => {
         });
     });
 
+    it("replaces disallowed return URLs with the default thank-you page", async () => {
+        await givenExchangeRate('USD', 2);
+
+        for (let returnUrl of [
+            'https://evil.example/app-purchase-thank-you/',
+            'https://httptoolkit.com.evil.example/app-purchase-thank-you/',
+            'http://httptoolkit.com/app-purchase-thank-you/',
+            'https://user@httptoolkit.com/app-purchase-thank-you/',
+            'https://httptoolkit.com/some-other-page/',
+            'javascript:alert(1)'
+        ]) {
+            const response = await getCheckoutUrl(
+                apiServer,
+                'test@email.example',
+                'pro-monthly',
+                { returnUrl }
+            );
+
+            expect(response.status).to.equal(302);
+            const targetUrl = new URL(response.headers.get('location')!);
+            expect(targetUrl.searchParams.get('returnUrl')).to.equal(
+                'https://httptoolkit.com/web-purchase-thank-you/',
+                `Unexpected result for ${returnUrl}`
+            );
+        }
+    });
+
     it("fails if no SKU is provided", async () => {
         await givenExchangeRate('USD', 2);
         const response = await getCheckoutUrl(
