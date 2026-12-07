@@ -48,15 +48,15 @@ async function getRates(currency: SUPPORTED_TARGET_CURRENCY) {
             const data = await response.json();
 
             if (!response.ok) {
-                throw new Error(`Unexpected error response from ${url}: ${response.status}`);
+                throw new Error(`Unexpected error response from ${rateHost}: ${response.status}`);
             }
             if (test && test(data) === false) {
-                throw new Error(`Bad data received from ${url}: ${JSON.stringify(data)}`);
+                throw new Error(`Bad data received from ${rateHost}: ${JSON.stringify(data)}`);
             };
 
             const rawRatesData = data[ratesField];
             if (!rawRatesData || !Object.keys(rawRatesData).length) {
-                throw new Error(`Empty rates data received from ${url}: ${JSON.stringify(data)}`);
+                throw new Error(`Empty rates data received from ${rateHost}: ${JSON.stringify(data)}`);
             }
 
             if (ratesTransform) {
