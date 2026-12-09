@@ -285,7 +285,7 @@ export function parsePayProCustomFields(
 ) {
     // This format is _extremely_ poorly defined, and maybe impossible to parse correctly?
     // It's "k=v,k=v" but v can contain commas. Here's a best attempt at handling this:
-    const customFieldMatch = /x-(\w+)=(.*?)(?=$|,x-\w+)/g;
+    const customFieldMatch = /x-([\w-]+)=(.*?)(?=$|,x-[\w-]+=)/g;
 
     const result: Record<string, string> = {};
 

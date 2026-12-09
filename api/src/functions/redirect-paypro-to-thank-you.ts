@@ -1,28 +1,25 @@
-import { initSentry, catchErrors, reportError } from '../errors.ts';
+import { initSentry, catchErrors } from '../errors.ts';
 initSentry();
 
 import * as querystring from 'querystring';
 
+import { getSafeReturnUrl } from '../return-url.ts';
+import { parsePayProCustomFields } from '../paypro.ts';
+
 interface PostCheckoutParams {
+    ORDER_ID?: string;
     ORDER_CUSTOM_FIELDS?: string;
 }
 
 export const handler = catchErrors(async (event) => {
     const checkoutData = querystring.parse(event.body || '') as PostCheckoutParams;
-    const customParams = new URLSearchParams(checkoutData.ORDER_CUSTOM_FIELDS ?? '');
+    const customFields = parsePayProCustomFields(checkoutData.ORDER_CUSTOM_FIELDS ?? '');
 
-    let returnUrl = customParams.get('x-return-url');
-    if (!returnUrl) {
-        reportError('Received paypro-thank-you without a return URL defined', {
-            extraMetadata: { checkoutData, headers: event.headers }
-        });
-        returnUrl = "https://httptoolkit.com/web-purchase-thank-you/";
-    } else if (!returnUrl.match(/^https:\/\/httptoolkit.com\/(web|app)-purchase-thank-you/)) {
-        reportError(`Received paypro-thank-you with an unrecognized return URL: ${returnUrl}`, {
-            extraMetadata: { checkoutData, headers: event.headers }
-        });
-        returnUrl = "https://httptoolkit.com/web-purchase-thank-you/";
-    }
+    // Metadata is deliberately minimal: checkoutData includes customer PII.
+    const returnUrl = getSafeReturnUrl(customFields['return-url'], 'paypro-thank-you', {
+        orderId: checkoutData.ORDER_ID,
+        customFields: checkoutData.ORDER_CUSTOM_FIELDS
+    });
 
     return {
         statusCode: 302,
