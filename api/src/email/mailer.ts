@@ -2,6 +2,7 @@ import log from 'loglevel';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as net from 'net';
+import { once } from 'events';
 
 import nodemailer from 'nodemailer';
 import cssInline from '@css-inline/css-inline';
@@ -106,17 +107,30 @@ const fallback: SmtpProvider | undefined = fallbackConfig
 // Each send gets its own socket, so it can be killed if it exceeds the deadline. Closing
 // the connection before the message is fully sent means the server must discard it.
 async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: Mail.Options) {
-    const socket = new net.Socket();
-    const transport = nodemailer.createTransport({ ...transportOptions(config), socket });
+    const socket = net.connect({ host: config.host, port: config.port });
+    socket.on('error', () => {});
 
-    const timer = setTimeout(() => {
-        socket.destroy(new Error(`SMTP send via ${config.host} exceeded ${deadlineMs}ms deadline`));
-    }, deadlineMs);
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+            const error = new Error(`SMTP send via ${config.host} exceeded ${deadlineMs}ms deadline`);
+            socket.destroy(error);
+            reject(error);
+        }, deadlineMs);
+    });
+
+    const send = async () => {
+        // Only hand nodemailer a connected socket - it would reconnect a destroyed one.
+        await once(socket, 'connect');
+        const transport = nodemailer.createTransport({ ...transportOptions(config), connection: socket });
+        return await transport.sendMail(message);
+    };
 
     try {
-        return await transport.sendMail(message);
+        return await Promise.race([send(), deadline]);
     } finally {
         clearTimeout(timer);
+        socket.destroy();
     }
 }
 
