@@ -98,7 +98,7 @@ spec:
             - name: SMTP_FALLBACK_HOST
               value: smtp.socketlabs.com
             - name: SMTP_FALLBACK_PORT
-              value: "587"
+              value: "2525" # Scaleway blocks outbound 25/465/587
             - name: SMTP_FALLBACK_IS_SECURE
               value: "false" # STARTTLS
             - name: SMTP_FALLBACK_USERNAME
