@@ -17,6 +17,18 @@ import { testEmailConnection } from './email/mailer.ts';
 
 const app = express();
 
+app.use((req, res, next) => {
+    const startTime = Date.now();
+    res.on('close', () => {
+        const path = req.originalUrl.split('?')[0];
+        if (path === '/api/health') return; // Polled every few seconds by k8s
+
+        const status = res.writableFinished ? res.statusCode : 'aborted';
+        log.info(`${req.method} ${path} ${status} ${Date.now() - startTime}ms`);
+    });
+    next();
+});
+
 app.use(express.text({ type: '*/*' }));
 configureAppProxyTrust(app);
 

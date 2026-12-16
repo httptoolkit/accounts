@@ -106,7 +106,8 @@ const fallback: SmtpProvider | undefined = fallbackConfig
 
 // Each send gets its own socket, so it can be killed if it exceeds the deadline. Closing
 // the connection before the message is fully sent means the server must discard it.
-async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: Mail.Options) {
+async function sendWithDeadline({ name, config, deadlineMs }: SmtpProvider, message: Mail.Options) {
+    const startTime = Date.now();
     const socket = net.connect({ host: config.host, port: config.port });
     socket.on('error', () => {});
 
@@ -127,7 +128,9 @@ async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: M
     };
 
     try {
-        return await Promise.race([send(), deadline]);
+        const result = await Promise.race([send(), deadline]);
+        log.info(`Sent email via ${name} SMTP in ${Date.now() - startTime}ms`);
+        return result;
     } finally {
         clearTimeout(timer);
         socket.destroy();
@@ -217,6 +220,11 @@ function onPrimaryFailure(e: unknown) {
 async function sendMail(message: Mail.Options) {
     if (!fallback) return await sendWithDeadline(primary, message);
 
+    if (primaryBypassedUntil && Date.now() >= primaryBypassedUntil) {
+        log.info('Primary SMTP bypass expired, sending via primary first again');
+        primaryBypassedUntil = 0;
+    }
+
     const [first, second] = Date.now() < primaryBypassedUntil
         ? [fallback, primary]
         : [primary, fallback];
@@ -236,7 +244,10 @@ async function sendMail(message: Mail.Options) {
     }
 
     const result = await sendWithDeadline(second, message);
-    if (second === primary) primaryBypassedUntil = 0; // Primary has recovered
+    if (second === primary) {
+        log.info('Primary SMTP send succeeded during bypass, sending via primary first again');
+        primaryBypassedUntil = 0;
+    }
     return result;
 }
 
