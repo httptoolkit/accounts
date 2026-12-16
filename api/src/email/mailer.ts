@@ -103,8 +103,6 @@ const fallback: SmtpProvider | undefined = fallbackConfig
     ? { name: 'fallback', config: fallbackConfig, deadlineMs: 7_000 }
     : undefined;
 
-const primaryMailer = nodemailer.createTransport(transportOptions(primaryConfig));
-
 // Each send gets its own socket, so it can be killed if it exceeds the deadline. Closing
 // the connection before the message is fully sent means the server must discard it.
 async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: Mail.Options) {
@@ -124,14 +122,51 @@ async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: M
 
 const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 
-export async function testEmailConnection() {
-    try {
-        await primaryMailer.verify();
-        log.info('SMTP transporter verified');
-    } catch (e: any) {
-        log.error(e);
-        throw new Error(`Error verifying SMTP connection: ${e.message || e}`);
+// Every provider must pass once before we report healthy, so a deployment with any broken
+// SMTP config never becomes ready. After that, one working provider is enough.
+let allProvidersVerified = false;
+
+async function checkEmailConnections() {
+    const providers = fallback ? [primary, fallback] : [primary];
+    const results = await Promise.allSettled(providers.map((provider) =>
+        nodemailer.createTransport(transportOptions(provider.config)).verify()
+    ));
+
+    const failures = results.flatMap((result, i) => result.status === 'rejected'
+        ? [`${providers[i].name} (${errorMessage(result.reason)})`]
+        : []
+    );
+
+    if (!failures.length) {
+        allProvidersVerified = true;
+    } else if (!allProvidersVerified || failures.length === providers.length) {
+        throw new Error(`Error verifying SMTP connections: ${failures.join(', ')}`);
+    } else {
+        log.warn(`SMTP connection check failed for ${failures.join(', ')}`);
     }
+}
+
+// Health checks run every few seconds with a short timeout, so we check connections in the
+// background at most once per interval, and report the latest completed result.
+const CONNECTION_CHECK_INTERVAL = 60_000;
+let latestCheckStartedAt = 0;
+let latestCheck: Promise<Error | null> | undefined;
+let latestCheckResult: Error | null | undefined; // Undefined until the first check completes
+
+export async function testEmailConnection() {
+    if (!latestCheck || Date.now() - latestCheckStartedAt > CONNECTION_CHECK_INTERVAL) {
+        latestCheckStartedAt = Date.now();
+        latestCheck = checkEmailConnections().then(
+            () => null,
+            (e) => e instanceof Error ? e : new Error(String(e))
+        );
+        latestCheck.then((result) => { latestCheckResult = result; });
+    }
+
+    const result = latestCheckResult === undefined
+        ? await latestCheck
+        : latestCheckResult;
+    if (result) throw result;
 }
 
 // Errors where the message itself is unsendable, so another provider would fail identically:
