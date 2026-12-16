@@ -76,10 +76,6 @@ const THEME = {
     }
 };
 
-// Overall per-provider limits, so a failing primary and then the fallback both complete
-// within our CDN's 15s origin response timeout.
-const PRIMARY_SEND_DEADLINE = 5_000;
-const FALLBACK_SEND_DEADLINE = 7_000;
 
 const transportOptions = (config: SmtpConfig) => ({
     host: config.host,
@@ -94,11 +90,24 @@ const transportOptions = (config: SmtpConfig) => ({
     socketTimeout: 10_000
 });
 
+interface SmtpProvider {
+    name: string;
+    config: SmtpConfig;
+    deadlineMs: number;
+}
+
+// Overall per-provider limits, so attempts via both providers complete within our CDN's
+// 15s origin response timeout.
+const primary: SmtpProvider = { name: 'primary', config: primaryConfig, deadlineMs: 5_000 };
+const fallback: SmtpProvider | undefined = fallbackConfig
+    ? { name: 'fallback', config: fallbackConfig, deadlineMs: 7_000 }
+    : undefined;
+
 const primaryMailer = nodemailer.createTransport(transportOptions(primaryConfig));
 
 // Each send gets its own socket, so it can be killed if it exceeds the deadline. Closing
 // the connection before the message is fully sent means the server must discard it.
-async function sendWithDeadline(config: SmtpConfig, message: Mail.Options, deadlineMs: number) {
+async function sendWithDeadline({ config, deadlineMs }: SmtpProvider, message: Mail.Options) {
     const socket = new net.Socket();
     const transport = nodemailer.createTransport({ ...transportOptions(config), socket });
 
@@ -137,18 +146,49 @@ function isPermanentMessageError(e: unknown) {
     );
 }
 
-async function sendMail(message: Mail.Options) {
-    try {
-        return await sendWithDeadline(primaryConfig, message, PRIMARY_SEND_DEADLINE);
-    } catch (e) {
-        if (!fallbackConfig || isPermanentMessageError(e)) throw e;
+// After a primary failure, we send via the fallback first for a while. This avoids
+// stalling every request on a degraded primary, and the duplicate emails that can result
+// when a primary has received a message but times out before confirming it.
+const PRIMARY_BYPASS_DURATION = 5 * 60 * 1000;
+let primaryBypassedUntil = 0;
 
-        reportError(`Primary SMTP send failed, using fallback: ${errorMessage(e)}`, {
+function onPrimaryFailure(e: unknown) {
+    const alreadyBypassed = Date.now() < primaryBypassedUntil;
+    primaryBypassedUntil = Date.now() + PRIMARY_BYPASS_DURATION;
+
+    if (alreadyBypassed) {
+        log.warn(`Primary SMTP send failed again: ${errorMessage(e)}`);
+    } else {
+        reportError(`Primary SMTP send failed, using fallback for the next 5 minutes: ${errorMessage(e)}`, {
             cause: e instanceof Error ? e : undefined
         });
-
-        return await sendWithDeadline(fallbackConfig, message, FALLBACK_SEND_DEADLINE);
     }
+}
+
+async function sendMail(message: Mail.Options) {
+    if (!fallback) return await sendWithDeadline(primary, message);
+
+    const [first, second] = Date.now() < primaryBypassedUntil
+        ? [fallback, primary]
+        : [primary, fallback];
+
+    try {
+        return await sendWithDeadline(first, message);
+    } catch (e) {
+        if (isPermanentMessageError(e)) throw e;
+
+        if (first === primary) {
+            onPrimaryFailure(e);
+        } else {
+            reportError(`Fallback SMTP send failed, retrying via primary: ${errorMessage(e)}`, {
+                cause: e instanceof Error ? e : undefined
+            });
+        }
+    }
+
+    const result = await sendWithDeadline(second, message);
+    if (second === primary) primaryBypassedUntil = 0; // Primary has recovered
+    return result;
 }
 
 export function sendContactFormEmail(name: string, email: string, message: string) {
