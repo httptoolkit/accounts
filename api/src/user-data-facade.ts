@@ -193,7 +193,7 @@ const PASSWORDLESS_CODE_DURATION = 60 * 60 * 1000;
 export async function sendPasswordlessCode(email: string, userIp: string) {
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
 
-    await db.transaction().execute(async (trx) => {
+    const tokenId = await db.transaction().execute(async (trx) => {
         // We use the # of existing codes to rate limit this - no more than 3 per hour:
         const existingCodes = await trx.selectFrom('login_tokens')
             .where('email', '=', email)
@@ -205,17 +205,30 @@ export async function sendPasswordlessCode(email: string, userIp: string) {
             throw new StatusError(429, 'Too many codes requested - please try again later');
         }
 
-        await trx.insertInto('login_tokens')
+        const { id } = await trx.insertInto('login_tokens')
             .values({
                 email,
                 user_ip: userIp,
                 value: code,
                 expires_at: new Date(Date.now() + PASSWORDLESS_CODE_DURATION)
             })
-            .execute();
-
-        await mailer.sendLoginCodeEmail(email, code);
+            .returning('id')
+            .executeTakeFirstOrThrow();
+        return id;
     });
+
+    // Sent outside the transaction, since sending can be slow (especially when falling back
+    // between providers) and we don't want to hold a DB connection for the duration.
+    try {
+        await mailer.sendLoginCodeEmail(email, code);
+    } catch (e) {
+        // Unsent codes shouldn't count towards the rate limit:
+        await db.deleteFrom('login_tokens')
+            .where('id', '=', tokenId)
+            .execute()
+            .catch((deleteError) => log.error('Failed to delete unsent login code', deleteError));
+        throw e;
+    }
 }
 
 const ATTEMPTS_LIMIT = 5;
