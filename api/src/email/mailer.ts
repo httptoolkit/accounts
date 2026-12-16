@@ -1,23 +1,48 @@
 import log from 'loglevel';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as net from 'net';
 
 import nodemailer from 'nodemailer';
 import cssInline from '@css-inline/css-inline';
 import Handlebars from 'handlebars';
 
-const {
-    SMTP_HOST,
-    SMTP_PORT,
-    SMTP_USERNAME,
-    SMTP_PASSWORD,
-    SMTP_IS_SECURE // True by default
-} = process.env;
+import type Mail from 'nodemailer/lib/mailer/index.js';
+import type { SMTPError } from 'nodemailer/lib/smtp-connection/index.js';
 
-if (!SMTP_HOST) throw new Error('No SMTP host configured');
-if (!SMTP_PORT) throw new Error('No SMTP port configured');
-if (!SMTP_USERNAME) throw new Error('No SMTP user configured');
-if (!SMTP_PASSWORD) throw new Error('No SMTP password configured');
+import { reportError } from '../errors.ts';
+
+interface SmtpConfig {
+    host: string;
+    port: number;
+    username: string;
+    password: string;
+    isSecure: boolean;
+}
+
+function readSmtpConfig(prefix: string): SmtpConfig | undefined {
+    const {
+        [`${prefix}_HOST`]: host,
+        [`${prefix}_PORT`]: port,
+        [`${prefix}_USERNAME`]: username,
+        [`${prefix}_PASSWORD`]: password,
+        [`${prefix}_IS_SECURE`]: isSecure // True by default
+    } = process.env;
+
+    if (!host && !port && !username && !password) return undefined;
+
+    if (!host) throw new Error(`No ${prefix} host configured`);
+    if (!port) throw new Error(`No ${prefix} port configured`);
+    if (!username) throw new Error(`No ${prefix} user configured`);
+    if (!password) throw new Error(`No ${prefix} password configured`);
+
+    return { host, port: Number(port), username, password, isSecure: isSecure !== 'false' };
+}
+
+const primaryConfig = readSmtpConfig('SMTP') ?? (() => {
+    throw new Error('No SMTP configuration provided');
+})();
+const fallbackConfig = readSmtpConfig('SMTP_FALLBACK');
 
 const { CONTACT_FORM_DESTINATION } = process.env;
 if (!CONTACT_FORM_DESTINATION) throw new Error('No contact form destination configured');
@@ -51,23 +76,78 @@ const THEME = {
     }
 };
 
-const mailer = nodemailer.createTransport({
-    host: SMTP_HOST,
-    port: Number(SMTP_PORT),
-    secure: SMTP_IS_SECURE !== 'false',
+// Overall per-provider limits, so a failing primary and then the fallback both complete
+// within our CDN's 15s origin response timeout.
+const PRIMARY_SEND_DEADLINE = 5_000;
+const FALLBACK_SEND_DEADLINE = 7_000;
+
+const transportOptions = (config: SmtpConfig) => ({
+    host: config.host,
+    port: config.port,
+    secure: config.isSecure,
     auth: {
-        user: SMTP_USERNAME,
-        pass: SMTP_PASSWORD
-    }
+        user: config.username,
+        pass: config.password
+    },
+    connectionTimeout: 5_000,
+    greetingTimeout: 5_000,
+    socketTimeout: 10_000
 });
+
+const primaryMailer = nodemailer.createTransport(transportOptions(primaryConfig));
+
+// Each send gets its own socket, so it can be killed if it exceeds the deadline. Closing
+// the connection before the message is fully sent means the server must discard it.
+async function sendWithDeadline(config: SmtpConfig, message: Mail.Options, deadlineMs: number) {
+    const socket = new net.Socket();
+    const transport = nodemailer.createTransport({ ...transportOptions(config), socket });
+
+    const timer = setTimeout(() => {
+        socket.destroy(new Error(`SMTP send via ${config.host} exceeded ${deadlineMs}ms deadline`));
+    }, deadlineMs);
+
+    try {
+        return await transport.sendMail(message);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 export async function testEmailConnection() {
     try {
-        await mailer.verify();
+        await primaryMailer.verify();
         log.info('SMTP transporter verified');
     } catch (e: any) {
         log.error(e);
         throw new Error(`Error verifying SMTP connection: ${e.message || e}`);
+    }
+}
+
+// Errors where the message itself is unsendable, so another provider would fail identically:
+function isPermanentMessageError(e: unknown) {
+    if (!(e instanceof Error)) return false;
+    const error: Partial<SMTPError> = e;
+    if (error.code !== 'EENVELOPE') return false;
+    return error.command === 'API' || (
+        error.command === 'RCPT TO' &&
+        !!error.responseCode &&
+        error.responseCode >= 500
+    );
+}
+
+async function sendMail(message: Mail.Options) {
+    try {
+        return await sendWithDeadline(primaryConfig, message, PRIMARY_SEND_DEADLINE);
+    } catch (e) {
+        if (!fallbackConfig || isPermanentMessageError(e)) throw e;
+
+        reportError(`Primary SMTP send failed, using fallback: ${errorMessage(e)}`, {
+            cause: e instanceof Error ? e : undefined
+        });
+
+        return await sendWithDeadline(fallbackConfig, message, FALLBACK_SEND_DEADLINE);
     }
 }
 
@@ -79,7 +159,7 @@ export function sendContactFormEmail(name: string, email: string, message: strin
         message
     });
 
-    return mailer.sendMail({
+    return sendMail({
         from: 'Contact form <contact-form@httptoolkit.com>',
         to: CONTACT_FORM_DESTINATION,
         replyTo: email,
@@ -94,7 +174,7 @@ export function sendLoginCodeEmail(email: string, code: string) {
         code
     });
 
-    return mailer.sendMail({
+    return sendMail({
         from: 'HTTP Toolkit <login@httptoolkit.com>',
         to: email,
         subject: 'Welcome to HTTP Toolkit',

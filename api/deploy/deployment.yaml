@@ -95,6 +95,22 @@ spec:
                 secretKeyRef:
                   name: accounts-api-secrets
                   key: SMTP_PASSWORD
+            - name: SMTP_FALLBACK_HOST
+              value: smtp.socketlabs.com
+            - name: SMTP_FALLBACK_PORT
+              value: "587"
+            - name: SMTP_FALLBACK_IS_SECURE
+              value: "false" # STARTTLS
+            - name: SMTP_FALLBACK_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: accounts-api-secrets
+                  key: SMTP_FALLBACK_USERNAME
+            - name: SMTP_FALLBACK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: accounts-api-secrets
+                  key: SMTP_FALLBACK_PASSWORD
 
             # Auth0:
             - name: AUTH0_DOMAIN
