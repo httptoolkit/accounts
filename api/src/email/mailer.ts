@@ -201,7 +201,7 @@ function isPermanentMessageError(e: unknown) {
 // After a primary failure, we send via the fallback first for a while. This avoids
 // stalling every request on a degraded primary, and the duplicate emails that can result
 // when a primary has received a message but times out before confirming it.
-const PRIMARY_BYPASS_DURATION = 5 * 60 * 1000;
+const PRIMARY_BYPASS_DURATION = 60 * 60 * 1000;
 let primaryBypassedUntil = 0;
 
 function onPrimaryFailure(e: unknown) {
@@ -211,7 +211,7 @@ function onPrimaryFailure(e: unknown) {
     if (alreadyBypassed) {
         log.warn(`Primary SMTP send failed again: ${errorMessage(e)}`);
     } else {
-        reportError(`Primary SMTP send failed, using fallback for the next 5 minutes: ${errorMessage(e)}`, {
+        reportError(`Primary SMTP send failed, using fallback for the next 60 minutes:${errorMessage(e)}`, {
             cause: e instanceof Error ? e : undefined
         });
     }
